@@ -1,0 +1,13 @@
+{
+  "type": "record",
+  "name": "NetworkUsage",
+  "namespace": "com.orbinet.telemetry",
+  "fields": [
+    {"name": "EventID", "type": "string"},
+    {"name": "SubscriptionID", "type": "string"},
+    {"name": "DeviceID", "type": "string"},
+    {"name": "EventTimestamp", "type": "string"},
+    {"name": "DownloadMB", "type": "double"},
+    {"name": "UploadMB", "type": "double"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "type": "record",
+  "name": "DeviceConnectivity",
+  "namespace": "com.orbinet.telemetry",
+  "fields": [
+    {"name": "EventID", "type": "string"},
+    {"name": "SubscriptionID", "type": "string"},
+    {"name": "DeviceID", "type": "string"},
+    {"name": "EventTimestamp", "type": "string"},
+    {"name": "ConnectionStatus", "type": "string"},
+    {"name": "ReasonCode", "type": "string"}
+  ]
+}

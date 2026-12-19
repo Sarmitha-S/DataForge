@@ -1,0 +1,16 @@
+{
+  "interval_seconds": 10,
+  "max_records_per_file": 100,
+  "download_mb_range": [
+    10,
+    500
+  ],
+  "upload_mb_range": [
+    1,
+    100
+  ],
+  "connectivity_event_probability": 0.01,
+  "duplicate_probability": 0.01,
+  "late_event_probability": 0.03,
+  "max_lateness_seconds": 120
+}

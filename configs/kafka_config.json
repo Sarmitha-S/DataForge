@@ -1,0 +1,96 @@
+{
+    "config_version": "2.0",
+    "pipeline_name": "pl_extraction_kafka",
+    "environment": "dev",
+    "source_system": "ORBINET",
+    "source_type": "KAFKA",
+    "enabled": true,
+    "authentication": {
+        "secret_scope": "sc-kafka-orbinet",
+        "secret_keys": {
+            "bootstrap_servers": "kafka-bootstrap-servers",
+            "api_key": "kafka-api-key",
+            "api_secret": "kafka-api-secret",
+            "schema_registry_url": "schema-registry-url",
+            "schema_registry_api_key": "schema-registry-api-key",
+            "schema_registry_api_secret": "schema-registry-api-secret"
+        }
+    },
+    "connection": {
+        "security_protocol": "SASL_SSL",
+        "sasl_mechanism": "PLAIN"
+    },
+    "streaming": {
+        "trigger": "available_now",
+        "processing_time_interval": "30 seconds",
+        "starting_offsets": "earliest",
+        "fail_on_data_loss": true,
+        "max_offsets_per_trigger": 100000
+    },
+    "execution": {
+        "max_concurrent_streams": 2
+    },
+    "target": {
+        "format": "parquet",
+        "output_mode": "append",
+        "compression": "snappy"
+    },
+    "metadata": {
+        "include_kafka_metadata": true,
+        "include_ingestion_timestamp": true,
+        "preserve_raw_payload": true
+    },
+    "error_handling": {
+        "deserialization_failure": "quarantine",
+        "fail_on_connection_error": true,
+        "preserve_failed_payload": true
+    },
+    "monitoring": {
+        "enabled": true,
+        "log_level": "INFO",
+        "capture_record_count": true,
+        "capture_processing_duration": true,
+        "capture_offset_range": true,
+        "capture_batch_metrics": true
+    },
+    "topics": [
+        {
+            "topic_name": "telecom.network.usage.v1",
+            "enabled": true,
+            "description": "Network usage events",
+            "schema": {
+                "format": "avro",
+                "subject": "telecom.network.usage.v1-value",
+                "required_fields": [
+                    "EventID",
+                    "SubscriptionID",
+                    "DeviceID",
+                    "EventTimestamp",
+                    "DownloadMB",
+                    "UploadMB"
+                ]
+            },
+            "target_path": "kafka/usage",
+            "checkpoint_path": "kafka/usage_v2"
+        },
+        {
+            "topic_name": "telecom.network.connectivity.v1",
+            "enabled": true,
+            "description": "Network connectivity events",
+            "schema": {
+                "format": "avro",
+                "subject": "telecom.network.connectivity.v1-value",
+                "required_fields": [
+                    "EventID",
+                    "SubscriptionID",
+                    "DeviceID",
+                    "EventTimestamp",
+                    "ConnectionStatus",
+                    "ReasonCode"
+                ]
+            },
+            "target_path": "kafka/connectivity",
+            "checkpoint_path": "kafka/connectivity_v2"
+        }
+    ]
+}

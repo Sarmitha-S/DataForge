@@ -1,0 +1,1876 @@
+{
+    "$schema": "http://schema.management.azure.com/schemas/2015-01-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "factoryName": {
+            "type": "string",
+            "metadata": "Data Factory name",
+            "defaultValue": "<data-factory-name>"
+        },
+        "LS_Keyvault_properties_typeProperties_baseUrl": {
+            "type": "string",
+            "defaultValue": "https://<key-vault-name>.vault.azure.net/"
+        },
+        "LS_SQLdb_properties_typeProperties_server": {
+            "type": "string",
+            "defaultValue": "<sql-server-name>.database.windows.net"
+        },
+        "LS_SQLdb_properties_typeProperties_database": {
+            "type": "string",
+            "defaultValue": "<sql-database-name>"
+        },
+        "LS_ADLSgen2_properties_typeProperties_url": {
+            "type": "string",
+            "defaultValue": "https://<storage-account-name>.dfs.core.windows.net"
+        },
+        "LS_ADLSgen2_properties_typeProperties_accountKey_secretName": {
+            "type": "string",
+            "defaultValue": "<adls-account-key-secret-name>"
+        },
+        "LS_SFTP_properties_typeProperties_host": {
+            "type": "string",
+            "defaultValue": "<sftp-host>"
+        },
+        "LS_SFTP_properties_typeProperties_port": {
+            "type": "int",
+            "defaultValue": 2222
+        },
+        "LS_SFTP_properties_typeProperties_hostKeyFingerprint": {
+            "type": "string",
+            "defaultValue": "<sftp-host-key-fingerprint>"
+        },
+        "LS_SFTP_properties_typeProperties_userName": {
+            "type": "string",
+            "defaultValue": "<sftp-username>"
+        },
+        "LS_SFTP_properties_typeProperties_password_secretName": {
+            "type": "string",
+            "defaultValue": "<sftp-password-secret-name>"
+        },
+        "LS_MongoDB_properties_typeProperties_connectionString_secretName": {
+            "type": "string",
+            "defaultValue": "<mongodb-connection-string-secret-name>"
+        },
+        "LS_MongoDB_properties_typeProperties_database": {
+            "type": "string",
+            "defaultValue": "<mongodb-database-name>"
+        },
+        "LS_Databricks_properties_typeProperties_domain": {
+            "type": "string",
+            "defaultValue": "https://<databricks-workspace-id>.<n>.azuredatabricks.net"
+        },
+        "LS_Databricks_properties_typeProperties_workspaceResourceId": {
+            "type": "string",
+            "defaultValue": "/subscriptions/<subscription-id>/resourceGroups/<resource-group-name>/providers/Microsoft.Databricks/workspaces/<databricks-workspace-name>"
+        },
+        "LS_Databricks_properties_typeProperties_existingClusterId": {
+            "type": "string",
+            "defaultValue": "<databricks-cluster-id>"
+        }
+    },
+    "variables": {
+        "factoryId": "[concat('Microsoft.DataFactory/factories/', parameters('factoryName'))]"
+    },
+    "resources": [
+        {
+            "name": "[concat(parameters('factoryName'), '/pl_extraction_db')]",
+            "type": "Microsoft.DataFactory/factories/pipelines",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "activities": [
+                    {
+                        "name": "Lookup1",
+                        "type": "Lookup",
+                        "dependsOn": [
+                            {
+                                "activity": "Start Exec",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "source": {
+                                "type": "AzureSqlSource",
+                                "sqlReaderQuery": "Select * from dbo.Ingestion_Config where ActiveStatus = 'Y' and SrcSystem='SQLDB'",
+                                "queryTimeout": "02:00:00",
+                                "partitionOption": "None"
+                            },
+                            "dataset": {
+                                "referenceName": "DS_AzureSQL_Source",
+                                "type": "DatasetReference",
+                                "parameters": {}
+                            },
+                            "firstRowOnly": false
+                        }
+                    },
+                    {
+                        "name": "ForEach1",
+                        "type": "ForEach",
+                        "dependsOn": [
+                            {
+                                "activity": "Lookup1",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "items": {
+                                "value": "@activity('Lookup1').output.value",
+                                "type": "Expression"
+                            },
+                            "isSequential": true,
+                            "activities": [
+                                {
+                                    "name": "Copy data to RZ sql",
+                                    "type": "Copy",
+                                    "dependsOn": [],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "source": {
+                                            "type": "AzureSqlSource",
+                                            "sqlReaderQuery": {
+                                                "value": "@if(\n    or(\n        equals(item().DeltaLoad,'N'),\n        empty(coalesce(item().LastUpdatedTimeStamp,''))\n    ),\n    concat(\n        'SELECT * FROM ',\n        item().SourceFileName\n    ),\n    concat(\n        'SELECT * FROM ',\n        item().SourceFileName,\n        ' WHERE ',\n        item().DeltaColumn,\n        ' >= DATEADD(DAY, -1, ''',\n        formatDateTime(item().LastUpdatedTimeStamp,'yyyy-MM-dd HH:mm:ss.fff'),\n        ''') AND ',\n        item().DeltaColumn,\n        ' < ''',\n        formatDateTime(variables('v_current_watermark'),'yyyy-MM-dd HH:mm:ss.fff'),\n        ''''\n    )\n)",
+                                                "type": "Expression"
+                                            },
+                                            "queryTimeout": "02:00:00",
+                                            "partitionOption": "None"
+                                        },
+                                        "sink": {
+                                            "type": "ParquetSink",
+                                            "storeSettings": {
+                                                "type": "AzureBlobFSWriteSettings",
+                                                "copyBehavior": "FlattenHierarchy"
+                                            },
+                                            "formatSettings": {
+                                                "type": "ParquetWriteSettings"
+                                            }
+                                        },
+                                        "enableStaging": false,
+                                        "translator": {
+                                            "type": "TabularTranslator",
+                                            "typeConversion": true,
+                                            "typeConversionSettings": {
+                                                "allowDataTruncation": true,
+                                                "treatBooleanAsNumber": false
+                                            }
+                                        }
+                                    },
+                                    "inputs": [
+                                        {
+                                            "referenceName": "DS_AzureSQL_Source",
+                                            "type": "DatasetReference",
+                                            "parameters": {}
+                                        }
+                                    ],
+                                    "outputs": [
+                                        {
+                                            "referenceName": "DS_ADLS_Raw_Parquet",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "Folder": "sql",
+                                                "Filepath": "@concat(item().FileName, '.parquet')"
+                                            }
+                                        }
+                                    ]
+                                },
+                                {
+                                    "name": "Copy data rz date",
+                                    "type": "Copy",
+                                    "dependsOn": [
+                                        {
+                                            "activity": "Copy data to RZ sql",
+                                            "dependencyConditions": [
+                                                "Succeeded"
+                                            ]
+                                        }
+                                    ],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "source": {
+                                            "type": "ParquetSource",
+                                            "storeSettings": {
+                                                "type": "AzureBlobFSReadSettings",
+                                                "recursive": true,
+                                                "enablePartitionDiscovery": false
+                                            },
+                                            "formatSettings": {
+                                                "type": "ParquetReadSettings"
+                                            }
+                                        },
+                                        "sink": {
+                                            "type": "ParquetSink",
+                                            "storeSettings": {
+                                                "type": "AzureBlobFSWriteSettings"
+                                            },
+                                            "formatSettings": {
+                                                "type": "ParquetWriteSettings"
+                                            }
+                                        },
+                                        "enableStaging": false,
+                                        "translator": {
+                                            "type": "TabularTranslator",
+                                            "typeConversion": true,
+                                            "typeConversionSettings": {
+                                                "allowDataTruncation": true,
+                                                "treatBooleanAsNumber": false
+                                            }
+                                        }
+                                    },
+                                    "inputs": [
+                                        {
+                                            "referenceName": "DS_ADLS_Raw_Parquet",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "Folder": "sql",
+                                                "Filepath": "@concat(item().FileName, '.parquet')"
+                                            }
+                                        }
+                                    ],
+                                    "outputs": [
+                                        {
+                                            "referenceName": "DS_ADLS_Raw_Parquet",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "Folder": {
+                                                    "value": "@concat('sql/archive/', formatDateTime(utcNow(), 'yyyy-MM-dd'))",
+                                                    "type": "Expression"
+                                                },
+                                                "Filepath": {
+                                                    "value": "@concat(item().FileName,'.parquet')",
+                                                    "type": "Expression"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "name": "Start Exec",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "Set Current Watermark",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'SET XACT_ABORT ON;\n     BEGIN TRANSACTION;\n\n     INSERT INTO dbo.Execution_Details\n     (\n         PipelineName,\n         ADFPipelineRunID,\n         ExecutionStartTime,\n         LoadStatus\n     )\n     VALUES\n     (''',\n     pipeline().Pipeline,\n     ''',''',\n     pipeline().RunId,\n     ''',SYSUTCDATETIME(),''RUNNING'');\n\n     UPDATE dbo.Ingestion_Config\n     SET LoadStatus = ''NONE''\n     WHERE SrcSystem = ''SQLDB''\n     AND ActiveStatus = ''Y'';\n\n     COMMIT TRANSACTION;'\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "End Exec",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "ForEach1",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'SET XACT_ABORT ON;\n     BEGIN TRANSACTION;\n\n     UPDATE dbo.Ingestion_Config\n     SET LoadStatus = ''DONE''\n     WHERE SrcSystem = ''SQLDB''\n     AND ActiveStatus = ''Y'';\n\n     UPDATE dbo.Execution_Details\n     SET ExecutionEndTime = SYSUTCDATETIME(),\n         ExecutionDurationSec = DATEDIFF(\n             SECOND,\n             ExecutionStartTime,\n             SYSUTCDATETIME()\n         ),\n         LoadStatus = ''SUCCESS''\n     WHERE ADFPipelineRunID = ''',\n     pipeline().RunId,\n     ''';\n\n     COMMIT TRANSACTION;'\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "Error Logging",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "ForEach1",
+                                "dependencyConditions": [
+                                    "Failed"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'UPDATE dbo.Execution_Details\n     SET ExecutionEndTime = SYSUTCDATETIME(),\n         ExecutionDurationSec = DATEDIFF(\n             SECOND,\n             ExecutionStartTime,\n             SYSUTCDATETIME()\n         ),\n         LoadStatus = ''FAILED''\n     WHERE ADFPipelineRunID = ''',\n    pipeline().RunId,\n    ''''\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "Fail1",
+                        "type": "Fail",
+                        "dependsOn": [
+                            {
+                                "activity": "Error Logging",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "message": "SQLDB extraction failed. Check ADF Monitor.",
+                            "errorCode": "EXTRACTION_FAILED"
+                        }
+                    },
+                    {
+                        "name": "Set Current Watermark",
+                        "type": "SetVariable",
+                        "dependsOn": [],
+                        "policy": {
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "variableName": "v_current_watermark",
+                            "value": {
+                                "value": "@if(\n    empty(pipeline().parameters.p_current_watermark),\n    pipeline().TriggerTime,\n    pipeline().parameters.p_current_watermark\n)",
+                                "type": "Expression"
+                            }
+                        }
+                    }
+                ],
+                "policy": {
+                    "elapsedTimeMetric": {}
+                },
+                "parameters": {
+                    "p_current_watermark": {
+                        "type": "string"
+                    },
+                    "p_master_run_id": {
+                        "type": "string"
+                    }
+                },
+                "variables": {
+                    "v_current_watermark": {
+                        "type": "String"
+                    }
+                },
+                "annotations": [],
+                "lastPublishTime": "2026-12-15T08:42:03Z"
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/datasets/DS_AzureSQL_Source')]",
+                "[concat(variables('factoryId'), '/linkedServices/LS_SQLdb')]",
+                "[concat(variables('factoryId'), '/datasets/DS_ADLS_Raw_Parquet')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/pl_extraction_sftp')]",
+            "type": "Microsoft.DataFactory/factories/pipelines",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "activities": [
+                    {
+                        "name": "Lookup1",
+                        "type": "Lookup",
+                        "dependsOn": [
+                            {
+                                "activity": "Start Exec",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "source": {
+                                "type": "AzureSqlSource",
+                                "sqlReaderQuery": "Select * from dbo.Ingestion_Config where ActiveStatus = 'Y' and SrcSystem='SFTP'",
+                                "queryTimeout": "02:00:00",
+                                "partitionOption": "None"
+                            },
+                            "dataset": {
+                                "referenceName": "DS_AzureSQL_Source",
+                                "type": "DatasetReference",
+                                "parameters": {}
+                            },
+                            "firstRowOnly": false
+                        }
+                    },
+                    {
+                        "name": "ForEach1",
+                        "type": "ForEach",
+                        "dependsOn": [
+                            {
+                                "activity": "Lookup1",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "items": {
+                                "value": "@activity('Lookup1').output.value",
+                                "type": "Expression"
+                            },
+                            "isSequential": true,
+                            "activities": [
+                                {
+                                    "name": "Check Done File",
+                                    "type": "GetMetadata",
+                                    "dependsOn": [],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "dataset": {
+                                            "referenceName": "DS_SFTP",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "Folder": {
+                                                    "value": "@substring(item().SourceFileName,0,lastIndexOf(item().SourceFileName,'/'))",
+                                                    "type": "Expression"
+                                                },
+                                                "Filepath": {
+                                                    "value": "done.txt",
+                                                    "type": "Expression"
+                                                }
+                                            }
+                                        },
+                                        "fieldList": [
+                                            "exists"
+                                        ],
+                                        "storeSettings": {
+                                            "type": "SftpReadSettings",
+                                            "recursive": true,
+                                            "enablePartitionDiscovery": false,
+                                            "disableChunking": false
+                                        },
+                                        "formatSettings": {
+                                            "type": "BinaryReadSettings"
+                                        }
+                                    }
+                                },
+                                {
+                                    "name": "If Condition1",
+                                    "type": "IfCondition",
+                                    "dependsOn": [
+                                        {
+                                            "activity": "Check Done File",
+                                            "dependencyConditions": [
+                                                "Succeeded"
+                                            ]
+                                        }
+                                    ],
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "expression": {
+                                            "value": "@activity('Check Done File').output.exists",
+                                            "type": "Expression"
+                                        },
+                                        "ifTrueActivities": [
+                                            {
+                                                "name": "Copy data to RZ sql",
+                                                "type": "Copy",
+                                                "dependsOn": [],
+                                                "policy": {
+                                                    "timeout": "0.12:00:00",
+                                                    "retry": 0,
+                                                    "retryIntervalInSeconds": 30,
+                                                    "secureOutput": false,
+                                                    "secureInput": false
+                                                },
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "source": {
+                                                        "type": "BinarySource",
+                                                        "storeSettings": {
+                                                            "type": "SftpReadSettings",
+                                                            "recursive": false,
+                                                            "wildcardFolderPath": {
+                                                                "value": "@substring(item().SourceFileName,0,lastIndexOf(item().SourceFileName,'/'))",
+                                                                "type": "Expression"
+                                                            },
+                                                            "wildcardFileName": {
+                                                                "value": "@last(split(item().SourceFileName,'/'))",
+                                                                "type": "Expression"
+                                                            },
+                                                            "deleteFilesAfterCompletion": false,
+                                                            "disableChunking": false
+                                                        },
+                                                        "formatSettings": {
+                                                            "type": "BinaryReadSettings"
+                                                        }
+                                                    },
+                                                    "sink": {
+                                                        "type": "BinarySink",
+                                                        "storeSettings": {
+                                                            "type": "AzureBlobFSWriteSettings",
+                                                            "copyBehavior": "PreserveHierarchy"
+                                                        }
+                                                    },
+                                                    "enableStaging": false
+                                                },
+                                                "inputs": [
+                                                    {
+                                                        "referenceName": "DS_SFTP",
+                                                        "type": "DatasetReference",
+                                                        "parameters": {
+                                                            "Folder": {
+                                                                "value": "@string('')",
+                                                                "type": "Expression"
+                                                            },
+                                                            "Filepath": {
+                                                                "value": "@string('')",
+                                                                "type": "Expression"
+                                                            }
+                                                        }
+                                                    }
+                                                ],
+                                                "outputs": [
+                                                    {
+                                                        "referenceName": "DS_ADLS_Raw_Binary",
+                                                        "type": "DatasetReference",
+                                                        "parameters": {
+                                                            "Folder": "@concat('sftp/',last(split(substring(item().SourceFileName,0,lastIndexOf(item().SourceFileName,'/')),'/')))",
+                                                            "Filepath": "@string('')"
+                                                        }
+                                                    }
+                                                ]
+                                            },
+                                            {
+                                                "name": "Archive",
+                                                "type": "Copy",
+                                                "dependsOn": [
+                                                    {
+                                                        "activity": "Copy data to RZ sql",
+                                                        "dependencyConditions": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                ],
+                                                "policy": {
+                                                    "timeout": "0.12:00:00",
+                                                    "retry": 0,
+                                                    "retryIntervalInSeconds": 30,
+                                                    "secureOutput": false,
+                                                    "secureInput": false
+                                                },
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "source": {
+                                                        "type": "BinarySource",
+                                                        "storeSettings": {
+                                                            "type": "SftpReadSettings",
+                                                            "recursive": false,
+                                                            "wildcardFolderPath": {
+                                                                "value": "@substring(item().SourceFileName,0,lastIndexOf(item().SourceFileName,'/'))",
+                                                                "type": "Expression"
+                                                            },
+                                                            "wildcardFileName": {
+                                                                "value": "@last(split(item().SourceFileName,'/'))",
+                                                                "type": "Expression"
+                                                            },
+                                                            "deleteFilesAfterCompletion": true,
+                                                            "disableChunking": false
+                                                        },
+                                                        "formatSettings": {
+                                                            "type": "BinaryReadSettings"
+                                                        }
+                                                    },
+                                                    "sink": {
+                                                        "type": "BinarySink",
+                                                        "storeSettings": {
+                                                            "type": "SftpWriteSettings",
+                                                            "copyBehavior": "PreserveHierarchy",
+                                                            "operationTimeout": "01:00:00",
+                                                            "useTempFileRename": true
+                                                        }
+                                                    },
+                                                    "enableStaging": false
+                                                },
+                                                "inputs": [
+                                                    {
+                                                        "referenceName": "DS_SFTP",
+                                                        "type": "DatasetReference",
+                                                        "parameters": {
+                                                            "Folder": {
+                                                                "value": "@string('')",
+                                                                "type": "Expression"
+                                                            },
+                                                            "Filepath": {
+                                                                "value": "@string('')",
+                                                                "type": "Expression"
+                                                            }
+                                                        }
+                                                    }
+                                                ],
+                                                "outputs": [
+                                                    {
+                                                        "referenceName": "DS_SFTP",
+                                                        "type": "DatasetReference",
+                                                        "parameters": {
+                                                            "Folder": {
+                                                                "value": "@concat(\n    replace(\n        substring(item().SourceFileName,0,lastIndexOf(item().SourceFileName,'/')),\n        '/inbound/',\n        '/archive/'\n    ),\n    '/',\n    formatDateTime(pipeline().TriggerTime,'yyyy-MM-dd')\n)",
+                                                                "type": "Expression"
+                                                            },
+                                                            "Filepath": "@string('')"
+                                                        }
+                                                    }
+                                                ]
+                                            },
+                                            {
+                                                "name": "Delete Signal",
+                                                "type": "Delete",
+                                                "dependsOn": [
+                                                    {
+                                                        "activity": "Archive",
+                                                        "dependencyConditions": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                ],
+                                                "policy": {
+                                                    "timeout": "0.12:00:00",
+                                                    "retry": 0,
+                                                    "retryIntervalInSeconds": 30,
+                                                    "secureOutput": false,
+                                                    "secureInput": false
+                                                },
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "dataset": {
+                                                        "referenceName": "DS_SFTP",
+                                                        "type": "DatasetReference",
+                                                        "parameters": {
+                                                            "Folder": "@substring(item().SourceFileName,0,lastIndexOf(item().SourceFileName,'/'))",
+                                                            "Filepath": "done.txt"
+                                                        }
+                                                    },
+                                                    "enableLogging": false,
+                                                    "storeSettings": {
+                                                        "type": "SftpReadSettings",
+                                                        "recursive": false,
+                                                        "enablePartitionDiscovery": false,
+                                                        "disableChunking": false
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "name": "Start Exec",
+                        "type": "Script",
+                        "dependsOn": [],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'SET XACT_ABORT ON;\n     BEGIN TRANSACTION;\n\n     INSERT INTO dbo.Execution_Details\n     (\n         PipelineName,\n         ADFPipelineRunID,\n         ExecutionStartTime,\n         LoadStatus\n     )\n     VALUES\n     (''',\n     pipeline().Pipeline,\n     ''',''',\n     pipeline().RunId,\n     ''',SYSUTCDATETIME(),''RUNNING'');\n\n     UPDATE dbo.Ingestion_Config\n     SET LoadStatus = ''NONE''\n     WHERE SrcSystem = ''SFTP''\n     AND ActiveStatus = ''Y'';\n\n     COMMIT TRANSACTION;'\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "End Exec",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "ForEach1",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'SET XACT_ABORT ON;\n     BEGIN TRANSACTION;\n\n     UPDATE dbo.Ingestion_Config\n     SET LoadStatus = ''DONE''\n     WHERE SrcSystem = ''SFTP''\n     AND ActiveStatus = ''Y'';\n\n     UPDATE dbo.Execution_Details\n     SET ExecutionEndTime = SYSUTCDATETIME(),\n         ExecutionDurationSec = DATEDIFF(\n             SECOND,\n             ExecutionStartTime,\n             SYSUTCDATETIME()\n         ),\n         LoadStatus = ''SUCCESS''\n     WHERE ADFPipelineRunID = ''',\n     pipeline().RunId,\n     ''';\n\n     COMMIT TRANSACTION;'\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "Error Logging",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "ForEach1",
+                                "dependencyConditions": [
+                                    "Failed"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'UPDATE dbo.Execution_Details\n     SET ExecutionEndTime = SYSUTCDATETIME(),\n         ExecutionDurationSec = DATEDIFF(\n             SECOND,\n             ExecutionStartTime,\n             SYSUTCDATETIME()\n         ),\n         LoadStatus = ''FAILED''\n     WHERE ADFPipelineRunID = ''',\n    pipeline().RunId,\n    ''''\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "Fail1",
+                        "type": "Fail",
+                        "dependsOn": [
+                            {
+                                "activity": "Error Logging",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "message": "SFTP extraction failed. Check ADF Monitor.",
+                            "errorCode": "EXTRACTION_FAILED"
+                        }
+                    }
+                ],
+                "policy": {
+                    "elapsedTimeMetric": {}
+                },
+                "parameters": {
+                    "p_master_run_id": {
+                        "type": "string"
+                    },
+                    "p_current_watermark": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "lastPublishTime": "2026-12-15T18:00:24Z"
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/datasets/DS_AzureSQL_Source')]",
+                "[concat(variables('factoryId'), '/linkedServices/LS_SQLdb')]",
+                "[concat(variables('factoryId'), '/datasets/DS_SFTP')]",
+                "[concat(variables('factoryId'), '/datasets/DS_ADLS_Raw_Binary')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/pl_extraction_mongodb')]",
+            "type": "Microsoft.DataFactory/factories/pipelines",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "activities": [
+                    {
+                        "name": "Lookup1",
+                        "type": "Lookup",
+                        "dependsOn": [
+                            {
+                                "activity": "Start Exec",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "source": {
+                                "type": "AzureSqlSource",
+                                "sqlReaderQuery": "Select * from dbo.Ingestion_Config where ActiveStatus='Y' and SrcSystem='MongoDB'",
+                                "queryTimeout": "02:00:00",
+                                "partitionOption": "None"
+                            },
+                            "dataset": {
+                                "referenceName": "DS_AzureSQL_Source",
+                                "type": "DatasetReference",
+                                "parameters": {}
+                            },
+                            "firstRowOnly": false
+                        }
+                    },
+                    {
+                        "name": "ForEach1",
+                        "type": "ForEach",
+                        "dependsOn": [
+                            {
+                                "activity": "Lookup1",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "items": {
+                                "value": "@activity('Lookup1').output.value",
+                                "type": "Expression"
+                            },
+                            "isSequential": true,
+                            "activities": [
+                                {
+                                    "name": "Copy data to RZ",
+                                    "type": "Copy",
+                                    "dependsOn": [],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "source": {
+                                            "type": "MongoDbV2Source",
+                                            "batchSize": 100,
+                                            "filter": {
+                                                "value": "@if(\n    or(\n        equals(item().DeltaLoad,'N'),\n        empty(coalesce(item().LastUpdatedTimeStamp,''))\n    ),\n    '{}',\n    concat(\n        '{\"',item().DeltaColumn,'\":{\"$gte\":{\"$date\":\"',\n        formatDateTime(\n            addDays(item().LastUpdatedTimeStamp,-1),\n            'yyyy-MM-ddTHH:mm:ss.fffZ'\n        ),\n        '\"},\"$lt\":{\"$date\":\"',\n        formatDateTime(\n            variables('v_current_watermark'),\n            'yyyy-MM-ddTHH:mm:ss.fffZ'\n        ),\n        '\"}}}'\n    )\n)",
+                                                "type": "Expression"
+                                            }
+                                        },
+                                        "sink": {
+                                            "type": "JsonSink",
+                                            "storeSettings": {
+                                                "type": "AzureBlobFSWriteSettings"
+                                            },
+                                            "formatSettings": {
+                                                "type": "JsonWriteSettings",
+                                                "filePattern": "arrayOfObjects"
+                                            }
+                                        },
+                                        "enableStaging": false
+                                    },
+                                    "inputs": [
+                                        {
+                                            "referenceName": "DS_MongoDB",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "CollectionName": {
+                                                    "value": "@item().SourceFileName",
+                                                    "type": "Expression"
+                                                }
+                                            }
+                                        }
+                                    ],
+                                    "outputs": [
+                                        {
+                                            "referenceName": "DS_ADLS_Raw_JSON",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "Folder": "mongodb",
+                                                "Filepath": {
+                                                    "value": "@concat(item().FileName,'.json')",
+                                                    "type": "Expression"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                },
+                                {
+                                    "name": "Copy data RZ date",
+                                    "type": "Copy",
+                                    "dependsOn": [
+                                        {
+                                            "activity": "Copy data to RZ",
+                                            "dependencyConditions": [
+                                                "Succeeded"
+                                            ]
+                                        }
+                                    ],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "source": {
+                                            "type": "JsonSource",
+                                            "storeSettings": {
+                                                "type": "AzureBlobFSReadSettings",
+                                                "recursive": true,
+                                                "enablePartitionDiscovery": false
+                                            },
+                                            "formatSettings": {
+                                                "type": "JsonReadSettings"
+                                            }
+                                        },
+                                        "sink": {
+                                            "type": "JsonSink",
+                                            "storeSettings": {
+                                                "type": "AzureBlobFSWriteSettings",
+                                                "copyBehavior": "FlattenHierarchy"
+                                            },
+                                            "formatSettings": {
+                                                "type": "JsonWriteSettings",
+                                                "filePattern": "arrayOfObjects"
+                                            }
+                                        },
+                                        "enableStaging": false
+                                    },
+                                    "inputs": [
+                                        {
+                                            "referenceName": "DS_ADLS_Raw_JSON",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "Folder": "mongodb",
+                                                "Filepath": "@concat(item().FileName,'.json')"
+                                            }
+                                        }
+                                    ],
+                                    "outputs": [
+                                        {
+                                            "referenceName": "DS_ADLS_Raw_JSON",
+                                            "type": "DatasetReference",
+                                            "parameters": {
+                                                "Folder": "@concat('mongodb/',formatDateTime(pipeline().TriggerTime,'yyyy-MM-dd'))",
+                                                "Filepath": "@concat(item().FileName,'.json')"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "name": "Start Exec",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "Set Current Watermark",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'SET XACT_ABORT ON;\n     BEGIN TRANSACTION;\n\n     INSERT INTO dbo.Execution_Details\n     (\n         PipelineName,\n         ADFPipelineRunID,\n         ExecutionStartTime,\n         LoadStatus\n     )\n     VALUES\n     (''',\n     pipeline().Pipeline,\n     ''',''',\n     pipeline().RunId,\n     ''',SYSUTCDATETIME(),''RUNNING'');\n\n     UPDATE dbo.Ingestion_Config\n     SET LoadStatus = ''NONE''\n     WHERE SrcSystem = ''MongoDB''\n     AND ActiveStatus = ''Y'';\n\n     COMMIT TRANSACTION;'\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "End Exec",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "ForEach1",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'SET XACT_ABORT ON;\n     BEGIN TRANSACTION;\n\n     UPDATE dbo.Ingestion_Config\n     SET LoadStatus = ''DONE''\n     WHERE SrcSystem = ''MongoDB''\n     AND ActiveStatus = ''Y'';\n\n     UPDATE dbo.Execution_Details\n     SET ExecutionEndTime = SYSUTCDATETIME(),\n         ExecutionDurationSec = DATEDIFF(\n             SECOND,\n             ExecutionStartTime,\n             SYSUTCDATETIME()\n         ),\n         LoadStatus = ''SUCCESS''\n     WHERE ADFPipelineRunID = ''',\n     pipeline().RunId,\n     ''';\n\n     COMMIT TRANSACTION;'\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "Error Logging",
+                        "type": "Script",
+                        "dependsOn": [
+                            {
+                                "activity": "ForEach1",
+                                "dependencyConditions": [
+                                    "Failed"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "linkedServiceName": {
+                            "referenceName": "LS_SQLdb",
+                            "type": "LinkedServiceReference"
+                        },
+                        "typeProperties": {
+                            "scripts": [
+                                {
+                                    "type": "NonQuery",
+                                    "text": {
+                                        "value": "@concat(\n    'UPDATE dbo.Execution_Details\n     SET ExecutionEndTime = SYSUTCDATETIME(),\n         ExecutionDurationSec = DATEDIFF(\n             SECOND,\n             ExecutionStartTime,\n             SYSUTCDATETIME()\n         ),\n         LoadStatus = ''FAILED''\n     WHERE ADFPipelineRunID = ''',\n    pipeline().RunId,\n    ''''\n)",
+                                        "type": "Expression"
+                                    }
+                                }
+                            ],
+                            "scriptBlockExecutionTimeout": "02:00:00"
+                        }
+                    },
+                    {
+                        "name": "Fail1",
+                        "type": "Fail",
+                        "dependsOn": [
+                            {
+                                "activity": "Error Logging",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "message": "MongoDB extraction failed. Check ADF Monitor.",
+                            "errorCode": "EXTRACTION_FAILED"
+                        }
+                    },
+                    {
+                        "name": "Set Current Watermark",
+                        "type": "SetVariable",
+                        "dependsOn": [],
+                        "policy": {
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "variableName": "v_current_watermark",
+                            "value": {
+                                "value": "@if(\n    empty(pipeline().parameters.p_current_watermark),\n    pipeline().TriggerTime,\n    pipeline().parameters.p_current_watermark\n)",
+                                "type": "Expression"
+                            }
+                        }
+                    }
+                ],
+                "policy": {
+                    "elapsedTimeMetric": {}
+                },
+                "parameters": {
+                    "p_current_watermark": {
+                        "type": "string"
+                    },
+                    "p_master_run_id": {
+                        "type": "string"
+                    }
+                },
+                "variables": {
+                    "v_current_watermark": {
+                        "type": "String"
+                    }
+                },
+                "annotations": [],
+                "lastPublishTime": "2026-12-15T09:03:56Z"
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/datasets/DS_AzureSQL_Source')]",
+                "[concat(variables('factoryId'), '/linkedServices/LS_SQLdb')]",
+                "[concat(variables('factoryId'), '/datasets/DS_MongoDB')]",
+                "[concat(variables('factoryId'), '/datasets/DS_ADLS_Raw_JSON')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/pl_batch_ingestion')]",
+            "type": "Microsoft.DataFactory/factories/pipelines",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "activities": [
+                    {
+                        "name": "Lookup1",
+                        "type": "Lookup",
+                        "dependsOn": [],
+                        "policy": {
+                            "timeout": "0.12:00:00",
+                            "retry": 0,
+                            "retryIntervalInSeconds": 30,
+                            "secureOutput": false,
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "source": {
+                                "type": "AzureSqlSource",
+                                "sqlReaderQuery": "SELECT *\nFROM dbo.Ingestion_Config\nWHERE ActiveStatus = 'Y'\nAND SrcSystem IN ('SQLDB', 'MongoDB', 'SFTP', 'Kafka')\nORDER BY SrcSystem, FileName;",
+                                "queryTimeout": "02:00:00",
+                                "partitionOption": "None"
+                            },
+                            "dataset": {
+                                "referenceName": "DS_AzureSQL_Source",
+                                "type": "DatasetReference",
+                                "parameters": {}
+                            },
+                            "firstRowOnly": false
+                        }
+                    },
+                    {
+                        "name": "ForEach1",
+                        "type": "ForEach",
+                        "dependsOn": [
+                            {
+                                "activity": "Lookup1",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "userProperties": [],
+                        "typeProperties": {
+                            "items": {
+                                "value": "@activity('Lookup1').output.value",
+                                "type": "Expression"
+                            },
+                            "isSequential": true,
+                            "activities": [
+                                {
+                                    "name": "Data Ingestion Driver",
+                                    "type": "DatabricksNotebook",
+                                    "dependsOn": [],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "typeProperties": {
+                                        "notebookPath": "/Repos/Enterprise_Data_Platform/DataForge/framework/db_data_ingestion_driver",
+                                        "baseParameters": {
+                                            "run_id": {
+                                                "value": "@pipeline().RunId",
+                                                "type": "Expression"
+                                            },
+                                            "config_path": {
+                                                "value": "@item().ConfigFilePath",
+                                                "type": "Expression"
+                                            },
+                                            "environment": "dev"
+                                        }
+                                    },
+                                    "linkedServiceName": {
+                                        "referenceName": "LS_Databricks",
+                                        "type": "LinkedServiceReference"
+                                    }
+                                },
+                                {
+                                    "name": "Update Timestamp",
+                                    "type": "Script",
+                                    "dependsOn": [
+                                        {
+                                            "activity": "Data Ingestion Driver",
+                                            "dependencyConditions": [
+                                                "Succeeded"
+                                            ]
+                                        }
+                                    ],
+                                    "policy": {
+                                        "timeout": "0.12:00:00",
+                                        "retry": 0,
+                                        "retryIntervalInSeconds": 30,
+                                        "secureOutput": false,
+                                        "secureInput": false
+                                    },
+                                    "userProperties": [],
+                                    "linkedServiceName": {
+                                        "referenceName": "LS_SQLdb",
+                                        "type": "LinkedServiceReference"
+                                    },
+                                    "typeProperties": {
+                                        "scripts": [
+                                            {
+                                                "type": "NonQuery",
+                                                "text": {
+                                                    "value": "@concat(\n    'UPDATE dbo.Ingestion_Config\n     SET LoadStatus = ''DONE'',\n         LastUpdatedTimeStamp = ''',\n    pipeline().parameters.p_current_watermark,\n    ''' WHERE FileName = ''',\n    item().FileName,\n    ''' AND SrcSystem = ''',\n    item().SrcSystem,\n    ''''\n)",
+                                                    "type": "Expression"
+                                                }
+                                            }
+                                        ],
+                                        "scriptBlockExecutionTimeout": "02:00:00"
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "concurrency": 1,
+                "policy": {
+                    "elapsedTimeMetric": {}
+                },
+                "parameters": {
+                    "p_master_run_id": {
+                        "type": "string"
+                    },
+                    "p_current_watermark": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "lastPublishTime": "2026-12-15T17:55:10Z"
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/datasets/DS_AzureSQL_Source')]",
+                "[concat(variables('factoryId'), '/linkedServices/LS_Databricks')]",
+                "[concat(variables('factoryId'), '/linkedServices/LS_SQLdb')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/pl_master_ingestion')]",
+            "type": "Microsoft.DataFactory/factories/pipelines",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "activities": [
+                    {
+                        "name": "pl_extraction_db",
+                        "type": "ExecutePipeline",
+                        "dependsOn": [],
+                        "policy": {
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "pipeline": {
+                                "referenceName": "pl_extraction_db",
+                                "type": "PipelineReference"
+                            },
+                            "waitOnCompletion": true,
+                            "parameters": {
+                                "p_current_watermark": {
+                                    "value": "@pipeline().TriggerTime",
+                                    "type": "Expression"
+                                },
+                                "p_master_run_id": {
+                                    "value": "@pipeline().RunId",
+                                    "type": "Expression"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "name": "pl_extraction_mongodb",
+                        "type": "ExecutePipeline",
+                        "dependsOn": [],
+                        "policy": {
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "pipeline": {
+                                "referenceName": "pl_extraction_mongodb",
+                                "type": "PipelineReference"
+                            },
+                            "waitOnCompletion": true,
+                            "parameters": {
+                                "p_current_watermark": {
+                                    "value": "@pipeline().TriggerTime",
+                                    "type": "Expression"
+                                },
+                                "p_master_run_id": {
+                                    "value": "@pipeline().RunId",
+                                    "type": "Expression"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "name": "pl_extraction_sftp",
+                        "type": "ExecutePipeline",
+                        "dependsOn": [],
+                        "policy": {
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "pipeline": {
+                                "referenceName": "pl_extraction_sftp",
+                                "type": "PipelineReference"
+                            },
+                            "waitOnCompletion": true,
+                            "parameters": {
+                                "p_master_run_id": {
+                                    "value": "@pipeline().RunId",
+                                    "type": "Expression"
+                                },
+                                "p_current_watermark": {
+                                    "value": "@pipeline().TriggerTime",
+                                    "type": "Expression"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "name": "pl_batch_ingestion",
+                        "type": "ExecutePipeline",
+                        "dependsOn": [
+                            {
+                                "activity": "pl_extraction_sftp",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            },
+                            {
+                                "activity": "pl_extraction_mongodb",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            },
+                            {
+                                "activity": "pl_extraction_db",
+                                "dependencyConditions": [
+                                    "Succeeded"
+                                ]
+                            }
+                        ],
+                        "policy": {
+                            "secureInput": false
+                        },
+                        "userProperties": [],
+                        "typeProperties": {
+                            "pipeline": {
+                                "referenceName": "pl_batch_ingestion",
+                                "type": "PipelineReference"
+                            },
+                            "waitOnCompletion": true,
+                            "parameters": {
+                                "p_master_run_id": {
+                                    "value": "@pipeline().RunId",
+                                    "type": "Expression"
+                                },
+                                "p_current_watermark": {
+                                    "value": "@pipeline().TriggerTime",
+                                    "type": "Expression"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "policy": {
+                    "elapsedTimeMetric": {}
+                },
+                "annotations": [],
+                "lastPublishTime": "2026-12-15T18:00:24Z"
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/pipelines/pl_extraction_db')]",
+                "[concat(variables('factoryId'), '/pipelines/pl_extraction_mongodb')]",
+                "[concat(variables('factoryId'), '/pipelines/pl_extraction_sftp')]",
+                "[concat(variables('factoryId'), '/pipelines/pl_batch_ingestion')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/DS_AzureSQL_Source')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "LS_SQLdb",
+                    "type": "LinkedServiceReference"
+                },
+                "annotations": [],
+                "type": "AzureSqlTable",
+                "schema": [],
+                "typeProperties": {}
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/LS_SQLdb')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/DS_ADLS_Raw_Parquet')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "LS_ADLSgen2",
+                    "type": "LinkedServiceReference"
+                },
+                "parameters": {
+                    "Folder": {
+                        "type": "string"
+                    },
+                    "Filepath": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "type": "Parquet",
+                "typeProperties": {
+                    "location": {
+                        "type": "AzureBlobFSLocation",
+                        "fileName": {
+                            "value": "@dataset().Filepath",
+                            "type": "Expression"
+                        },
+                        "folderPath": {
+                            "value": "@dataset().Folder",
+                            "type": "Expression"
+                        },
+                        "fileSystem": "raw-zone"
+                    },
+                    "compressionCodec": "snappy"
+                },
+                "schema": []
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/LS_ADLSgen2')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/DS_SFTP')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "LS_SFTP",
+                    "type": "LinkedServiceReference"
+                },
+                "parameters": {
+                    "Folder": {
+                        "type": "string"
+                    },
+                    "Filepath": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "type": "Binary",
+                "typeProperties": {
+                    "location": {
+                        "type": "SftpLocation",
+                        "fileName": {
+                            "value": "@dataset().Filepath",
+                            "type": "Expression"
+                        },
+                        "folderPath": {
+                            "value": "@dataset().Folder",
+                            "type": "Expression"
+                        }
+                    }
+                }
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/LS_SFTP')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/DS_ADLS_Raw_Binary')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "LS_ADLSgen2",
+                    "type": "LinkedServiceReference"
+                },
+                "parameters": {
+                    "Folder": {
+                        "type": "string"
+                    },
+                    "Filepath": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "type": "Binary",
+                "typeProperties": {
+                    "location": {
+                        "type": "AzureBlobFSLocation",
+                        "fileName": {
+                            "value": "@dataset().Filepath",
+                            "type": "Expression"
+                        },
+                        "folderPath": {
+                            "value": "@dataset().Folder",
+                            "type": "Expression"
+                        },
+                        "fileSystem": "raw-zone"
+                    }
+                }
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/LS_ADLSgen2')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/DS_ADLS_Raw_JSON')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "LS_ADLSgen2",
+                    "type": "LinkedServiceReference"
+                },
+                "parameters": {
+                    "Folder": {
+                        "type": "string"
+                    },
+                    "Filepath": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "type": "Json",
+                "typeProperties": {
+                    "location": {
+                        "type": "AzureBlobFSLocation",
+                        "fileName": {
+                            "value": "@dataset().Filepath",
+                            "type": "Expression"
+                        },
+                        "folderPath": {
+                            "value": "@dataset().Folder",
+                            "type": "Expression"
+                        },
+                        "fileSystem": "raw-zone"
+                    }
+                },
+                "schema": {}
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/LS_ADLSgen2')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/DS_MongoDB')]",
+            "type": "Microsoft.DataFactory/factories/datasets",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "linkedServiceName": {
+                    "referenceName": "LS_MongoDB",
+                    "type": "LinkedServiceReference"
+                },
+                "parameters": {
+                    "CollectionName": {
+                        "type": "string"
+                    }
+                },
+                "annotations": [],
+                "type": "MongoDbV2Collection",
+                "schema": [],
+                "typeProperties": {
+                    "collection": {
+                        "value": "@dataset().CollectionName",
+                        "type": "Expression"
+                    }
+                }
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/LS_MongoDB')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/LS_Keyvault')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "AzureKeyVault",
+                "typeProperties": {
+                    "baseUrl": "[parameters('LS_Keyvault_properties_typeProperties_baseUrl')]"
+                }
+            },
+            "dependsOn": []
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/LS_SQLdb')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "AzureSqlDatabase",
+                "typeProperties": {
+                    "server": "[parameters('LS_SQLdb_properties_typeProperties_server')]",
+                    "database": "[parameters('LS_SQLdb_properties_typeProperties_database')]",
+                    "encrypt": "mandatory",
+                    "trustServerCertificate": false,
+                    "authenticationType": "SystemAssignedManagedIdentity"
+                }
+            },
+            "dependsOn": []
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/LS_ADLSgen2')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "AzureBlobFS",
+                "typeProperties": {
+                    "url": "[parameters('LS_ADLSgen2_properties_typeProperties_url')]",
+                    "accountKey": {
+                        "type": "AzureKeyVaultSecret",
+                        "store": {
+                            "referenceName": "LS_Keyvault",
+                            "type": "LinkedServiceReference"
+                        },
+                        "secretName": "[parameters('LS_ADLSgen2_properties_typeProperties_accountKey_secretName')]"
+                    }
+                }
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/linkedServices/LS_Keyvault')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/LS_SFTP')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "Sftp",
+                "typeProperties": {
+                    "host": "[parameters('LS_SFTP_properties_typeProperties_host')]",
+                    "port": "[parameters('LS_SFTP_properties_typeProperties_port')]",
+                    "skipHostKeyValidation": false,
+                    "hostKeyFingerprint": "[parameters('LS_SFTP_properties_typeProperties_hostKeyFingerprint')]",
+                    "authenticationType": "Basic",
+                    "userName": "[parameters('LS_SFTP_properties_typeProperties_userName')]",
+                    "password": {
+                        "type": "AzureKeyVaultSecret",
+                        "store": {
+                            "referenceName": "LS_Keyvault",
+                            "type": "LinkedServiceReference"
+                        },
+                        "secretName": "[parameters('LS_SFTP_properties_typeProperties_password_secretName')]"
+                    }
+                },
+                "connectVia": {
+                    "referenceName": "SelfHostedintegrationRuntime",
+                    "type": "IntegrationRuntimeReference"
+                }
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/integrationRuntimes/SelfHostedintegrationRuntime')]",
+                "[concat(variables('factoryId'), '/linkedServices/LS_Keyvault')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/LS_MongoDB')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "MongoDbV2",
+                "typeProperties": {
+                    "connectionString": {
+                        "type": "AzureKeyVaultSecret",
+                        "store": {
+                            "referenceName": "LS_Keyvault",
+                            "type": "LinkedServiceReference"
+                        },
+                        "secretName": "[parameters('LS_MongoDB_properties_typeProperties_connectionString_secretName')]"
+                    },
+                    "database": "[parameters('LS_MongoDB_properties_typeProperties_database')]"
+                },
+                "connectVia": {
+                    "referenceName": "SelfHostedintegrationRuntime",
+                    "type": "IntegrationRuntimeReference"
+                }
+            },
+            "dependsOn": [
+                "[concat(variables('factoryId'), '/integrationRuntimes/SelfHostedintegrationRuntime')]",
+                "[concat(variables('factoryId'), '/linkedServices/LS_Keyvault')]"
+            ]
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/LS_Databricks')]",
+            "type": "Microsoft.DataFactory/factories/linkedServices",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "annotations": [],
+                "type": "AzureDatabricks",
+                "typeProperties": {
+                    "domain": "[parameters('LS_Databricks_properties_typeProperties_domain')]",
+                    "authentication": "MSI",
+                    "workspaceResourceId": "[parameters('LS_Databricks_properties_typeProperties_workspaceResourceId')]",
+                    "existingClusterId": "[parameters('LS_Databricks_properties_typeProperties_existingClusterId')]"
+                }
+            },
+            "dependsOn": []
+        },
+        {
+            "name": "[concat(parameters('factoryName'), '/SelfHostedintegrationRuntime')]",
+            "type": "Microsoft.DataFactory/factories/integrationRuntimes",
+            "apiVersion": "2018-06-01",
+            "properties": {
+                "type": "SelfHosted",
+                "typeProperties": {}
+            },
+            "dependsOn": []
+        }
+    ]
+}
